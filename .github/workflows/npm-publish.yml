@@ -1,11 +1,13 @@
-# Runs the tests and publishes the package to npmjs.com when a GitHub release is created.
+# Runs the tests and publishes the package to npmjs.com when a GitHub release is published.
+# npm takes the version from package.json, so bump it before creating the release.
 # For more information see: https://docs.github.com/en/actions/publishing-packages/publishing-nodejs-packages
 
 name: Node.js Package
 
 on:
   release:
-    types: [created]
+    # `published` also fires when a draft release is published; `created` doesn't fire for drafts.
+    types: [published]
 
 permissions:
   contents: read
@@ -29,6 +31,11 @@ jobs:
     permissions:
       contents: read
       id-token: write # required for npm provenance / trusted publishing
+    env:
+      # setup-node's .npmrc references ${NODE_AUTH_TOKEN}, and Yarn 1 fails on any
+      # command when it isn't set. Placeholder for install and build; the real token
+      # is only given to the publish step.
+      NODE_AUTH_TOKEN: XXXXX-XXXXX-XXXXX-XXXXX
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
