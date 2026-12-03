@@ -7,18 +7,25 @@ import type { PayloadRequest } from "mzinga/types";
 import { Strategy } from "passport";
 import { pino } from "pino";
 import type { FieldMapping, MissingRolesPolicy } from "../types";
+import {
+  extractProviderRoles,
+  parseRoleList,
+  readRolesSourceConfig,
+  type RolesSourceConfig,
+} from "../utils/roles";
 
 export type ZitadelStrategyOptions = {
   missingRolesPolicy?: MissingRolesPolicy;
+  /** Where roles come from; falls back to the OIDC_ROLES_* variables. */
+  roles?: Partial<RolesSourceConfig>;
 };
-
-const ZITADEL_METADATA_CLAIM = "urn:zitadel:iam:user:metadata";
 
 export class ZitadelStrategy extends Strategy {
   ctx: Payload;
   readonly slug: string;
   logger: pino.Logger;
   collectionHaveEmailField: boolean = true;
+  readonly rolesConfig: RolesSourceConfig;
   constructor(
     ctx: Payload,
     collectionSlug: string,
@@ -38,6 +45,11 @@ export class ZitadelStrategy extends Strategy {
     const collection = ctx.collections[collectionSlug];
     this.collectionHaveEmailField =
       !collection?.config?.auth?.disableLocalStrategy;
+    this.rolesConfig = readRolesSourceConfig(
+      options.roles,
+      process.env,
+      this.logger
+    );
   }
 
   createPassword(
@@ -135,6 +147,7 @@ export class ZitadelStrategy extends Strategy {
     return Array.isArray(value) ? value : [value];
   }
 
+  /** Decodes the Zitadel `roles` metadata value (base64 list). */
   parseRoles(encodedRoles: string): string[] {
     let decoded: string;
     try {
@@ -143,24 +156,7 @@ export class ZitadelStrategy extends Strategy {
       this.logger.warn("Cannot decode 'roles' metadata: not valid base64");
       return [];
     }
-    let values: unknown[];
-    const trimmed = decoded.trim();
-    if (trimmed.startsWith("[")) {
-      try {
-        const parsed = JSON.parse(trimmed);
-        values = Array.isArray(parsed) ? parsed : [];
-      } catch {
-        this.logger.warn("Cannot parse 'roles' metadata as a JSON array");
-        values = [];
-      }
-    } else {
-      values = trimmed.split(",");
-    }
-    const roles = values
-      .filter((v) => typeof v === "string")
-      .map((v) => (v as string).replace(/"/g, "").trim())
-      .filter(Boolean);
-    return Array.from(new Set(roles));
+    return parseRoleList(decoded, this.logger);
   }
 
   /**
@@ -169,8 +165,7 @@ export class ZitadelStrategy extends Strategy {
    * login.
    */
   extractRoles(oidcUser): string[] | undefined {
-    const encodedRoles = oidcUser[ZITADEL_METADATA_CLAIM]?.roles;
-    let roles: string[] = encodedRoles ? this.parseRoles(encodedRoles) : [];
+    let roles = extractProviderRoles(oidcUser, this.rolesConfig, this.logger);
     const allowedRoles = this.getAllowedRoles();
     if (allowedRoles && roles.length) {
       const unknownRoles = roles.filter((r) => !allowedRoles.includes(r));

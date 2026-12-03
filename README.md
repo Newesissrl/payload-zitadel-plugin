@@ -37,7 +37,19 @@ PAYLOAD_PUBLIC_ZITADEL_COOKIE_NAME= #(optional) if you want to specify a differe
 PAYLOAD_PUBLIC_ZITADEL_COOKIE_SECURE= #(optional) if you want to specify a secure cookie (default = false)
 PAYLOAD_PUBLIC_ZITADEL_COOKIE_SAMESITE= #(optional) if you want to specify a different sameSite option for cookie. default = "lax"
 PAYLOAD_PUBLIC_COOKIE_DOMAIN= #(optional) if you want to specify a cookie domain
+PAYLOAD_PUBLIC_OIDC_SCOPE= #(optional) scopes requested at login, used when the plugin config sets no `scope`. Default: "openid email profile urn:zitadel:iam:user:metadata"
 ```
+
+Server-side variables for roles (see "Users and roles"):
+
+```sh
+OIDC_ROLES_SOURCE= #(optional) "zitadel-metadata" (default) or "claim"
+OIDC_ROLES_CLAIM= #(optional) claim path for the "claim" source, e.g. "realm_access.roles"
+OIDC_ROLES_MAPPING= #(optional) JSON object mapping provider roles to roles, e.g. {"realm-admin":"admin"}
+OIDC_MISSING_ROLES_POLICY= #(optional) "keep" (default) or "default"
+```
+
+Despite the `ZITADEL` in the variable names, the login flow is standard OIDC (authorization code with PKCE, then the userinfo endpoint), so other providers such as Keycloak work too: point the endpoints at the provider, set `PAYLOAD_PUBLIC_OIDC_SCOPE` (for example `openid email profile`), and use the `claim` roles source.
 
 ### payload.config.ts
 
@@ -67,6 +79,7 @@ const buildConfigAsync = async () => {
       */
      loggerOptions? // optional logging options for `pino` library
      missingRolesPolicy? // "keep" (default) or "default": see "Users and roles" below
+     roles? // { source, claim, mapping }: overrides the OIDC_ROLES_* variables, see "Users and roles"
     });
     return buildConfig({
       .....
@@ -87,6 +100,28 @@ On each request that carries the Zitadel cookie, the plugin reads the user from 
 If no user matches, the plugin creates one. If more than one user has the same `sub`, or the userinfo response has no `sub`, the login is refused.
 
 `sub` isn't a unique index, because existing documents may store `sub` as `null` or an empty string, which a unique index would reject. To enforce uniqueness at the database level, clean those values up first, then add a unique sparse index on `sub`.
+
+### Where roles come from
+
+`OIDC_ROLES_SOURCE` (or the `roles.source` plugin option) chooses the source:
+
+| Source | Reads | Use for |
+|---|---|---|
+| `zitadel-metadata` (default) | The Zitadel user metadata key `roles` | Compatibility with earlier versions |
+| `claim` | The claim at `OIDC_ROLES_CLAIM` in the userinfo response | Zitadel project roles, Keycloak, any OIDC provider |
+
+Claim examples:
+
+| Provider | `OIDC_ROLES_CLAIM` | Provider setting |
+|---|---|---|
+| Zitadel project roles | `urn:zitadel:iam:org:project:roles` | On the project, enable "Assert Roles on Authentication" so roles are in the userinfo response. |
+| Keycloak realm roles | `realm_access.roles` | On the "realm roles" mapper of the `roles` client scope, enable "Add to userinfo". |
+| Keycloak client roles | `resource_access.<client-id>.roles` | Same, on the "client roles" mapper. |
+| Providers with groups | `groups` | Add a groups claim to the userinfo response. |
+
+A claim value can be an array of strings, a comma-separated string, a JSON array in a string, or an object whose keys are the roles (Zitadel's project roles format). The path is first tried as a whole key, then split on dots.
+
+`OIDC_ROLES_MAPPING` translates provider roles to roles of the auth collection, for example `{"realm-admin":"admin","content-team":["editor"]}`. Roles without a mapping pass through unchanged. Whatever the source, roles that aren't options of the `roles` field are then dropped with a warning, and `missingRolesPolicy` applies when none is left.
 
 ### Roles from Zitadel metadata
 
