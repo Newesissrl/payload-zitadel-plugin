@@ -1,3 +1,4 @@
+import type { RolesSourceConfig } from "../utils/roles";
 export declare type ZitadelStrategyPluginConfig = {
   ui: UIPluginConfig;
   auth: AuthPluginConfig;
@@ -9,6 +10,11 @@ export declare type ZitadelStrategyPluginConfig = {
    * resets them to the `roles` field's defaultValue.
    */
   missingRolesPolicy?: MissingRolesPolicy;
+  /**
+   * Where roles come from. Falls back to OIDC_ROLES_SOURCE, OIDC_ROLES_CLAIM
+   * and OIDC_ROLES_MAPPING; the default is the Zitadel `roles` metadata.
+   */
+  roles?: Partial<RolesSourceConfig>;
 };
 
 export type MissingRolesPolicy = "keep" | "default";

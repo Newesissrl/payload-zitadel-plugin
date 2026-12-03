@@ -1,7 +1,10 @@
 import type { Config } from "mzinga/config";
 import type { IncomingAuthType } from "mzinga/dist/auth";
 import { ZitadelStrategy } from "../strategies";
-import type { ZitadelStrategyPluginConfig } from "../types";
+import type {
+  MissingRolesPolicy,
+  ZitadelStrategyPluginConfig,
+} from "../types";
 import { generateCodeChallenge } from "../utils/pcke";
 const generateComponentConfigForProviders = async (
   pluginConfig: ZitadelStrategyPluginConfig
@@ -18,7 +21,9 @@ const generateComponentConfigForProviders = async (
     redirectUri,
     clientID,
     scope: [
-      scope || "openid email profile urn:zitadel:iam:user:metadata",
+      scope ||
+        process.env.PAYLOAD_PUBLIC_OIDC_SCOPE ||
+        "openid email profile urn:zitadel:iam:user:metadata",
       orgIdScope,
     ]
       .filter((s) => Boolean(s))
@@ -95,7 +100,12 @@ export const ZitadelStrategyPlugin = (
               ctx.config.admin.user,
               pluginConfig.fieldsMappings,
               pluginConfig.loggerOptions,
-              { missingRolesPolicy: pluginConfig.missingRolesPolicy }
+              {
+                missingRolesPolicy:
+                  pluginConfig.missingRolesPolicy ||
+                  (process.env.OIDC_MISSING_ROLES_POLICY as MissingRolesPolicy),
+                roles: pluginConfig.roles,
+              }
             );
           },
         },
