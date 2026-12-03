@@ -6,7 +6,13 @@ import getExtractJWT from "mzinga/dist/auth/getExtractJWT";
 import type { PayloadRequest } from "mzinga/types";
 import { Strategy } from "passport";
 import { pino } from "pino";
-import type { FieldMapping } from "../types";
+import type { FieldMapping, MissingRolesPolicy } from "../types";
+
+export type ZitadelStrategyOptions = {
+  missingRolesPolicy?: MissingRolesPolicy;
+};
+
+const ZITADEL_METADATA_CLAIM = "urn:zitadel:iam:user:metadata";
 
 export class ZitadelStrategy extends Strategy {
   ctx: Payload;
@@ -17,7 +23,8 @@ export class ZitadelStrategy extends Strategy {
     ctx: Payload,
     collectionSlug: string,
     private readonly fieldsMappings: FieldMapping[] = [],
-    loggerOptions?: any
+    loggerOptions?: any,
+    private readonly options: ZitadelStrategyOptions = {}
   ) {
     super();
     this.ctx = ctx;
@@ -78,6 +85,15 @@ export class ZitadelStrategy extends Strategy {
       this.logger.debug(`User found with sub search`);
       return userFromSub;
     }
+    // Link an existing account by email only when Zitadel says the address is
+    // verified. Otherwise anyone holding an unverified copy of an existing
+    // user's email would take over that account and its roles.
+    if (!oidcUser.email || oidcUser.email_verified !== true) {
+      this.logger.debug(
+        "Skipping email search: the email is missing or not verified"
+      );
+      return userFromSub;
+    }
     try {
       this.logger.debug(
         `Trying to search user with email search (it may fail caused by missing 'email' path)`
@@ -93,6 +109,85 @@ export class ZitadelStrategy extends Strategy {
     } catch {
       return userFromSub;
     }
+  }
+
+  getRolesField(): any {
+    const fields: any[] =
+      this.ctx.collections?.[this.slug]?.config?.fields || [];
+    return fields.find((f) => f?.name === "roles");
+  }
+
+  getAllowedRoles(): string[] | undefined {
+    const options = this.getRolesField()?.options;
+    if (!Array.isArray(options)) {
+      return undefined;
+    }
+    return options.map((o) => (typeof o === "string" ? o : o?.value));
+  }
+
+  getDefaultRoles(): string[] | undefined {
+    const defaultValue = this.getRolesField()?.defaultValue;
+    const value =
+      typeof defaultValue === "function" ? defaultValue({}) : defaultValue;
+    if (value === undefined || value === null) {
+      return undefined;
+    }
+    return Array.isArray(value) ? value : [value];
+  }
+
+  parseRoles(encodedRoles: string): string[] {
+    let decoded: string;
+    try {
+      decoded = atob(encodedRoles);
+    } catch {
+      this.logger.warn("Cannot decode 'roles' metadata: not valid base64");
+      return [];
+    }
+    let values: unknown[];
+    const trimmed = decoded.trim();
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        values = Array.isArray(parsed) ? parsed : [];
+      } catch {
+        this.logger.warn("Cannot parse 'roles' metadata as a JSON array");
+        values = [];
+      }
+    } else {
+      values = trimmed.split(",");
+    }
+    const roles = values
+      .filter((v) => typeof v === "string")
+      .map((v) => (v as string).replace(/"/g, "").trim())
+      .filter(Boolean);
+    return Array.from(new Set(roles));
+  }
+
+  /**
+   * Returns the roles to store for the user, or undefined to leave them as
+   * they are. Unknown roles are dropped with a warning instead of failing the
+   * login.
+   */
+  extractRoles(oidcUser): string[] | undefined {
+    const encodedRoles = oidcUser[ZITADEL_METADATA_CLAIM]?.roles;
+    let roles: string[] = encodedRoles ? this.parseRoles(encodedRoles) : [];
+    const allowedRoles = this.getAllowedRoles();
+    if (allowedRoles && roles.length) {
+      const unknownRoles = roles.filter((r) => !allowedRoles.includes(r));
+      if (unknownRoles.length) {
+        this.logger.warn(
+          `Ignoring unknown role(s) for sub = ${oidcUser.sub}: ${unknownRoles.join(", ")}`
+        );
+        roles = roles.filter((r) => allowedRoles.includes(r));
+      }
+    }
+    if (roles.length) {
+      return roles;
+    }
+    if (this.options.missingRolesPolicy === "default") {
+      return this.getDefaultRoles();
+    }
+    return undefined;
   }
 
   async mergeUsers(foundUser, oidcUser): Promise<void> {
@@ -143,14 +238,25 @@ export class ZitadelStrategy extends Strategy {
         return;
       }
       const oidcUser = await response.json();
-      if (oidcUser["urn:zitadel:iam:user:metadata"]) {
-        const rolesAsString = oidcUser["urn:zitadel:iam:user:metadata"].roles;
-        if (rolesAsString) {
-          const decodedRoles = atob(rolesAsString).replace(/"/g, "").split(",");
-          oidcUser.roles = decodedRoles;
-        }
+      if (!oidcUser?.sub) {
+        this.logger.error("Userinfo response has no 'sub': refusing to log in");
+        this.success(null);
+        return;
+      }
+      const roles = this.extractRoles(oidcUser);
+      if (roles) {
+        oidcUser.roles = roles;
+      } else {
+        delete oidcUser.roles;
       }
       const collection = await this.findUser(oidcUser);
+      if (collection.docs?.length > 1) {
+        this.logger.error(
+          `Found ${collection.docs.length} users for sub = ${oidcUser.sub}: refusing to log in`
+        );
+        this.success(null);
+        return;
+      }
       if (collection.docs?.length) {
         const doc = collection.docs[0];
         this.logger.debug(`User found (id = ${doc.id}). Merging info`);

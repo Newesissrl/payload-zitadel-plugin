@@ -66,6 +66,7 @@ const buildConfigAsync = async () => {
       ...]
       */
      loggerOptions? // optional logging options for `pino` library
+     missingRolesPolicy? // "keep" (default) or "default": see "Users and roles" below
     });
     return buildConfig({
       .....
@@ -73,6 +74,33 @@ const buildConfigAsync = async () => {
     })
 }
 ```
+
+## Users and roles
+
+### Finding and creating users
+
+On each request that carries the Zitadel cookie, the plugin reads the user from the `PAYLOAD_PUBLIC_ZITADEL_USER_INFO` endpoint and looks for a matching user in the auth collection:
+
+1. By `sub` (the Zitadel user ID). The plugin adds a `sub` field to the auth collection. The field is indexed and can't be created or changed through the API; only the plugin writes it.
+2. By `email`, only if the userinfo response has `email_verified: true`. Unverified emails are never used to link an existing account.
+
+If no user matches, the plugin creates one. If more than one user has the same `sub`, or the userinfo response has no `sub`, the login is refused.
+
+`sub` isn't a unique index, because existing documents may store `sub` as `null` or an empty string, which a unique index would reject. To enforce uniqueness at the database level, clean those values up first, then add a unique sparse index on `sub`.
+
+### Roles from Zitadel metadata
+
+Request the `urn:zitadel:iam:user:metadata` scope (it's in the default scope) and set a user metadata key named `roles` in Zitadel. Its value can be:
+
+- a comma-separated list: `admin,editor` (spaces and quotes around values are ignored);
+- a JSON array: `["admin","editor"]`.
+
+The plugin trims values, drops empty ones and duplicates, and writes the result to the user's `roles` field. Roles that aren't options of the auth collection's `roles` field are dropped with a warning; they don't make the login fail.
+
+`missingRolesPolicy` decides what happens when the metadata has no `roles` key, or none of its roles is known:
+
+- `"keep"` (default): the user's roles are left unchanged. New users get the field's default value.
+- `"default"`: the user's roles are reset to the `roles` field's `defaultValue`. Use this when Zitadel is the only place roles are managed, so that removing the metadata key also removes the roles.
 
 ## Notes
 

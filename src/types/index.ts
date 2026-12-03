@@ -3,7 +3,15 @@ export declare type ZitadelStrategyPluginConfig = {
   auth: AuthPluginConfig;
   fieldsMappings: FieldMapping[];
   loggerOptions?: any;
+  /**
+   * What to do when the Zitadel `roles` metadata is missing or contains no
+   * known role: "keep" leaves the user's roles unchanged (default), "default"
+   * resets them to the `roles` field's defaultValue.
+   */
+  missingRolesPolicy?: MissingRolesPolicy;
 };
+
+export type MissingRolesPolicy = "keep" | "default";
 
 export type AuthPluginConfig = {
   authorizeEndpoint: string;

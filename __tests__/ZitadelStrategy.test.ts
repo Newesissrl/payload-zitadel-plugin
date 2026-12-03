@@ -107,7 +107,9 @@ describe("ZitadelStrategy", () => {
       } as unknown as Request;
       const user = {
         id: "non-existing-oidc",
+        sub: "non-existing-sub",
         email: "non-existing@oidc.com",
+        email_verified: true,
       };
       (fetch as any).mockResponseOnce(JSON.stringify(user));
       const spyCreate = jest.spyOn(strategy.ctx, "create").mockResolvedValue({
@@ -122,7 +124,9 @@ describe("ZitadelStrategy", () => {
       expect(spyCreate).toHaveBeenCalledTimes(1);
       expect(protoSuccessMock).toHaveBeenCalledWith({
         id: "non-existing-oidc",
+        sub: "non-existing-sub",
         email: "non-existing@oidc.com",
+        email_verified: true,
         password: "9Xp0a7OrLv613l1aR9k4",
         collection: "test-slug",
         _strategy: "test-slug-zitadel",
@@ -131,6 +135,7 @@ describe("ZitadelStrategy", () => {
     it("existing user should merge the two", async () => {
       const oidcUser = {
         id: "existing-oidc",
+        sub: "existing-sub",
         email: "existing@oidc.com",
       };
       const req = {
@@ -157,10 +162,12 @@ describe("ZitadelStrategy", () => {
         id: foundUser.id,
         data: {
           ...oidcUser,
+          lastName: oidcUser.sub,
         },
       });
       expect(protoSuccessMock).toHaveBeenCalledWith({
         id: "existing-oidc",
+        sub: "existing-sub",
         email: "existing@oidc.com",
         full_name: "Test User",
         collection: "test-slug",
@@ -184,6 +191,177 @@ describe("ZitadelStrategy", () => {
         role: "Y3VzdG9tLXJvbGU=",
       }) as any;
       expect(remappedUser.role).toBe("custom-role");
+    });
+  });
+  describe("account linking", () => {
+    it("should not search by email when the email is not verified", async () => {
+      const spyFind = jest
+        .spyOn(strategy.ctx, "find")
+        .mockResolvedValue({ docs: [] } as unknown as PaginatedDocs<any>);
+      await strategy.findUser({
+        sub: "1",
+        email: "admin@example.com",
+        email_verified: false,
+      });
+      expect(spyFind).toHaveBeenCalledTimes(1);
+      expect(spyFind).toHaveBeenCalledWith({
+        collection: "test-slug",
+        where: { sub: { equals: "1" } },
+      });
+    });
+    it("should not search by email when the email is missing", async () => {
+      const spyFind = jest
+        .spyOn(strategy.ctx, "find")
+        .mockResolvedValue({ docs: [] } as unknown as PaginatedDocs<any>);
+      await strategy.findUser({ sub: "1", email_verified: true });
+      expect(spyFind).toHaveBeenCalledTimes(1);
+    });
+    it("should search by email when the email is verified", async () => {
+      const spyFind = jest
+        .spyOn(strategy.ctx, "find")
+        .mockResolvedValue({ docs: [] } as unknown as PaginatedDocs<any>);
+      await strategy.findUser({
+        sub: "1",
+        email: "user@example.com",
+        email_verified: true,
+      });
+      expect(spyFind).toHaveBeenCalledTimes(2);
+      expect(spyFind).toHaveBeenLastCalledWith({
+        collection: "test-slug",
+        where: { email: { equals: "user@example.com" } },
+      });
+    });
+    it("should refuse to log in when userinfo has no sub", async () => {
+      const req = {
+        cookies: {
+          idp_token: "42",
+        },
+      } as unknown as Request;
+      (fetch as any).mockResponseOnce(JSON.stringify({ email: "a@b.c" }));
+      const spyFind = jest.spyOn(strategy.ctx, "find");
+      spyFind.mockClear();
+      protoSuccessMock.mockClear();
+      await strategy.authenticate(req);
+      expect(spyFind).not.toHaveBeenCalled();
+      expect(protoSuccessMock).toHaveBeenCalledWith(null);
+    });
+    it("should refuse to log in when several users share the same sub", async () => {
+      const req = {
+        cookies: {
+          idp_token: "42",
+        },
+      } as unknown as Request;
+      (fetch as any).mockResponseOnce(JSON.stringify({ sub: "dup" }));
+      jest.spyOn(strategy.ctx, "find").mockResolvedValue({
+        docs: [{ id: "a" }, { id: "b" }],
+      } as unknown as PaginatedDocs<any>);
+      const spyUpdate = jest.spyOn(strategy.ctx, "update");
+      spyUpdate.mockClear();
+      protoSuccessMock.mockClear();
+      await strategy.authenticate(req);
+      expect(spyUpdate).not.toHaveBeenCalled();
+      expect(protoSuccessMock).toHaveBeenCalledWith(null);
+    });
+  });
+  describe("roles from metadata", () => {
+    const rolesField = {
+      name: "roles",
+      type: "select",
+      hasMany: true,
+      defaultValue: ["public"],
+      options: ["admin", "editor", { label: "Public", value: "public" }],
+    };
+    const buildStrategy = (options = {}) =>
+      new ZitadelStrategy(
+        {
+          ...payload,
+          collections: {
+            "test-slug": { config: { fields: [rolesField] } },
+          },
+        } as unknown as Payload,
+        "test-slug",
+        [],
+        undefined,
+        options
+      );
+    const withRoles = (value?: string) => ({
+      sub: "1",
+      "urn:zitadel:iam:user:metadata":
+        value === undefined ? {} : { roles: btoa(value) },
+    });
+
+    it("should parse a comma-separated list, trimming values", () => {
+      expect(buildStrategy().extractRoles(withRoles("admin, editor ,"))).toEqual(
+        ["admin", "editor"]
+      );
+    });
+    it("should parse a JSON array", () => {
+      expect(
+        buildStrategy().extractRoles(withRoles('["admin", "editor"]'))
+      ).toEqual(["admin", "editor"]);
+    });
+    it("should accept quoted comma-separated values", () => {
+      expect(buildStrategy().extractRoles(withRoles('"admin","editor"'))).toEqual(
+        ["admin", "editor"]
+      );
+    });
+    it("should de-duplicate roles", () => {
+      expect(buildStrategy().extractRoles(withRoles("admin,admin"))).toEqual([
+        "admin",
+      ]);
+    });
+    it("should drop unknown roles instead of failing", () => {
+      const s = buildStrategy();
+      const warn = jest.spyOn(s.logger, "warn").mockImplementation();
+      expect(s.extractRoles(withRoles("editor,superuser"))).toEqual(["editor"]);
+      expect(warn).toHaveBeenCalled();
+    });
+    it("should keep roles unchanged by default when metadata has no roles", () => {
+      expect(buildStrategy().extractRoles(withRoles())).toBeUndefined();
+      expect(buildStrategy().extractRoles({ sub: "1" })).toBeUndefined();
+    });
+    it("should keep roles unchanged by default when no role is known", () => {
+      const s = buildStrategy();
+      jest.spyOn(s.logger, "warn").mockImplementation();
+      expect(s.extractRoles(withRoles("superuser"))).toBeUndefined();
+    });
+    it("should reset to the default roles with missingRolesPolicy 'default'", () => {
+      const s = buildStrategy({ missingRolesPolicy: "default" });
+      expect(s.extractRoles(withRoles())).toEqual(["public"]);
+    });
+    it("should call a defaultValue function with missingRolesPolicy 'default'", () => {
+      const s = new ZitadelStrategy(
+        {
+          ...payload,
+          collections: {
+            "test-slug": {
+              config: {
+                fields: [{ ...rolesField, defaultValue: () => ["public"] }],
+              },
+            },
+          },
+        } as unknown as Payload,
+        "test-slug",
+        [],
+        undefined,
+        { missingRolesPolicy: "default" }
+      );
+      expect(s.extractRoles({ sub: "1" })).toEqual(["public"]);
+    });
+    it("should not filter roles when the collection has no roles options", () => {
+      expect(strategy.extractRoles(withRoles("anything"))).toEqual([
+        "anything",
+      ]);
+    });
+    it("should ignore metadata that is not valid base64", () => {
+      const s = buildStrategy();
+      jest.spyOn(s.logger, "warn").mockImplementation();
+      expect(
+        s.extractRoles({
+          sub: "1",
+          "urn:zitadel:iam:user:metadata": { roles: "%%%" },
+        })
+      ).toBeUndefined();
     });
   });
 });

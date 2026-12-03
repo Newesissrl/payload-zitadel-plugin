@@ -67,6 +67,14 @@ export const ZitadelStrategyPlugin = (
     collectionWithAuth.fields.push({
       name: "sub",
       type: "text",
+      // Logins look users up by `sub`, so it must never be writable through
+      // the API. The strategy writes it with the Local API, which bypasses
+      // field access.
+      index: true,
+      access: {
+        create: () => false,
+        update: () => false,
+      },
       admin: {
         readOnly: true,
         condition: (data) => {
@@ -86,7 +94,8 @@ export const ZitadelStrategyPlugin = (
               ctx,
               ctx.config.admin.user,
               pluginConfig.fieldsMappings,
-              pluginConfig.loggerOptions
+              pluginConfig.loggerOptions,
+              { missingRolesPolicy: pluginConfig.missingRolesPolicy }
             );
           },
         },
