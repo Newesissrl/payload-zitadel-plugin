@@ -14,6 +14,13 @@ import {
   type RolesSourceConfig,
 } from "../utils/roles";
 
+const describeError = (err: unknown): string =>
+  err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+
+/** Payload's ValidationError for a unique email that is already taken. */
+const isDuplicateEmailError = (err: any): boolean =>
+  Array.isArray(err?.data) && err.data.some((d) => d?.field === "email");
+
 export type ZitadelStrategyOptions = {
   missingRolesPolicy?: MissingRolesPolicy;
   /** Where roles come from; falls back to the OIDC_ROLES_* variables. */
@@ -200,7 +207,23 @@ export class ZitadelStrategy extends Strategy {
     user._strategy = `${this.slug}-${this.name}`;
     this.success(user);
   }
-  async authenticate(req: any): Promise<any> {
+  /**
+   * Passport doesn't await strategies, so an error escaping this method would
+   * be an unhandled rejection, which stops the Node process. Every failure is
+   * logged and the request continues without a user.
+   */
+  async authenticate(req: any): Promise<void> {
+    try {
+      await this.authenticateRequest(req);
+    } catch (err) {
+      this.logger.error(
+        `Authentication failed, continuing without a user: ${describeError(err)}`
+      );
+      this.success(null);
+    }
+  }
+
+  async authenticateRequest(req: any): Promise<void> {
     if (req.user) {
       this.success(req.user);
       return;
@@ -258,7 +281,21 @@ export class ZitadelStrategy extends Strategy {
         await this.mergeUsers(doc, oidcUser);
         return;
       }
-      const doc = await this.createUser(oidcUser);
+      let doc;
+      try {
+        doc = await this.createUser(oidcUser);
+      } catch (err) {
+        if (isDuplicateEmailError(err)) {
+          this.logger.error(
+            `Refusing login for sub = ${oidcUser.sub}: another user already has this email, ` +
+              "and the identity provider doesn't report it as verified, so the accounts aren't linked. " +
+              "Verify the email in the identity provider, or set 'sub' on the existing user."
+          );
+          this.success(null);
+          return;
+        }
+        throw err;
+      }
       this.logger.debug(`No user found. Created new one (id = ${doc.id})`);
       this.successCallback(doc);
       return;
@@ -267,11 +304,18 @@ export class ZitadelStrategy extends Strategy {
       this.logger.debug(`Proceeding with default login strategy`);
       const payloadToken = getExtractJWT(this.ctx.config)(req);
       if (payloadToken) {
-        const tokenData = jwt.verify(
-          payloadToken,
-          (req as PayloadRequest).payload.secret,
-          {}
-        ) as jwt.JwtPayload;
+        let tokenData: jwt.JwtPayload;
+        try {
+          tokenData = jwt.verify(
+            payloadToken,
+            (req as PayloadRequest).payload.secret,
+            {}
+          ) as jwt.JwtPayload;
+        } catch (err) {
+          this.logger.debug(`Ignoring invalid Payload token: ${describeError(err)}`);
+          this.success(null);
+          return;
+        }
         if (tokenData) {
           const collection = await this.ctx.find({
             collection: tokenData.collection as string,

@@ -1,6 +1,7 @@
 import { mongooseAdapter } from "@mzinga/db-mongodb";
 import { slateEditor } from "@mzinga/richtext-slate";
 import { Request } from "express";
+import jwt from "jsonwebtoken";
 import type { Payload } from "mzinga";
 import payload from "mzinga";
 import { buildConfig } from "mzinga/config";
@@ -260,6 +261,63 @@ describe("ZitadelStrategy", () => {
       protoSuccessMock.mockClear();
       await strategy.authenticate(req);
       expect(spyUpdate).not.toHaveBeenCalled();
+      expect(protoSuccessMock).toHaveBeenCalledWith(null);
+    });
+  });
+  describe("error handling", () => {
+    const headerReq = (authorization: string) =>
+      ({
+        cookies: {},
+        get: (name: string) =>
+          name.toLowerCase() === "authorization" ? authorization : undefined,
+        payload: { secret: "test-secret" },
+      }) as unknown as Request;
+    const idpReq = () =>
+      ({ cookies: { idp_token: "42" } }) as unknown as Request;
+
+    beforeEach(() => {
+      protoSuccessMock.mockClear();
+    });
+    it.each([
+      ["a malformed JWT", "JWT not-a-jwt"],
+      ["a Bearer token that isn't a Payload token", "Bearer some-idp-access-token"],
+    ])("should not throw on %s", async (_, header) => {
+      await expect(strategy.authenticate(headerReq(header))).resolves.toBeUndefined();
+      expect(protoSuccessMock).toHaveBeenCalledTimes(1);
+      expect(protoSuccessMock).toHaveBeenCalledWith(null);
+    });
+    it("should not throw on an expired Payload token", async () => {
+      const expired = jwt.sign(
+        { id: "1", collection: "test-slug", exp: Math.floor(Date.now() / 1000) - 60 },
+        "test-secret"
+      );
+      await expect(strategy.authenticate(headerReq(`JWT ${expired}`))).resolves.toBeUndefined();
+      expect(protoSuccessMock).toHaveBeenCalledWith(null);
+    });
+    it("should refuse the login when another user has the unverified email", async () => {
+      (fetch as any).mockResponseOnce(
+        JSON.stringify({ sub: "new-sub", email: "taken@example.com", email_verified: false })
+      );
+      jest
+        .spyOn(strategy.ctx, "find")
+        .mockResolvedValue({ docs: [] } as unknown as PaginatedDocs<any>);
+      const duplicate = Object.assign(new Error("The following field is invalid: email"), {
+        data: [{ field: "email", message: "A user with the given email is already registered." }],
+      });
+      jest.spyOn(strategy.ctx, "create").mockRejectedValueOnce(duplicate);
+      await expect(strategy.authenticate(idpReq())).resolves.toBeUndefined();
+      expect(protoSuccessMock).toHaveBeenCalledTimes(1);
+      expect(protoSuccessMock).toHaveBeenCalledWith(null);
+    });
+    it("should not throw when the userinfo request fails", async () => {
+      (fetch as any).mockRejectOnce(new Error("connect ECONNREFUSED"));
+      await expect(strategy.authenticate(idpReq())).resolves.toBeUndefined();
+      expect(protoSuccessMock).toHaveBeenCalledWith(null);
+    });
+    it("should not throw when the database fails", async () => {
+      (fetch as any).mockResponseOnce(JSON.stringify({ sub: "s", email_verified: true }));
+      jest.spyOn(strategy.ctx, "find").mockRejectedValueOnce(new Error("db down"));
+      await expect(strategy.authenticate(idpReq())).resolves.toBeUndefined();
       expect(protoSuccessMock).toHaveBeenCalledWith(null);
     });
   });
