@@ -25,6 +25,13 @@ ZitadelRoutes(app);
 ....
 ```
 
+`ZitadelRoutes` registers two routes on the host of `PAYLOAD_PUBLIC_ZITADEL_REDIRECT_URI`:
+
+- the callback, at the redirect URI's path (for example `/oauth/zitadel/callback`);
+- the login route, at the sibling `login` path (for example `/oauth/zitadel/login`). The login button links to it.
+
+The login route builds the authorization request on the server: it creates the PKCE verifier and the `state`, keeps them in a short-lived signed httpOnly cookie (`<cookie name>_tx`, 10 minutes), and redirects to the authorize endpoint. The callback accepts only the `state` stored in that cookie and exchanges the code with the stored verifier. The cookie is signed with the Mzinga secret, so call `ZitadelRoutes` after `payload.init`, or pass `{ secret }` as the third argument. An optional `returnTo` query parameter on the login route (a relative path) sets where to go after login.
+
 ### PAYLOAD_PUBLIC env variables
 
 ```sh
@@ -143,11 +150,7 @@ If you want to override the `LoginButton` component, your React component must a
 
 ```js
 loginButtonLabel,
-codeChallenge,
-authorizeEndpoint,
-redirectUri,
-clientID,
-scope,
-codeChallengeMethod,
-state
+loginUrl // the server login route; link to it
 ```
+
+Since 1.1.2 the button no longer builds the authorization request in the browser, so the `codeChallenge`, `authorizeEndpoint`, `clientID`, `scope`, `codeChallengeMethod` and `state` properties are no longer passed.

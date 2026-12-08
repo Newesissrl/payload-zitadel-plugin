@@ -5,35 +5,15 @@ import type {
   MissingRolesPolicy,
   ZitadelStrategyPluginConfig,
 } from "../types";
-import { generateCodeChallenge } from "../utils/pcke";
+import { loginUrlFor } from "../utils/loginUrl";
 const generateComponentConfigForProviders = async (
   pluginConfig: ZitadelStrategyPluginConfig
 ) => {
-  const pkce = await generateCodeChallenge();
-  const { authorizeEndpoint, redirectUri, clientID, scope } = pluginConfig.auth;
-  const orgIdScope = pluginConfig.auth.organizationId
-    ? `urn:zitadel:iam:org:id:${pluginConfig.auth.organizationId}`
-    : null;
+  // The authorization request (PKCE, state, scope) is built by the server
+  // login route, so the browser only needs its URL.
   return pluginConfig.ui.LoginButton({
     loginButtonLabel: pluginConfig.ui.loginButtonLabel,
-    codeChallenge: pkce.code_challenge,
-    authorizeEndpoint,
-    redirectUri,
-    clientID,
-    scope: [
-      scope ||
-        process.env.PAYLOAD_PUBLIC_OIDC_SCOPE ||
-        "openid email profile urn:zitadel:iam:user:metadata",
-      orgIdScope,
-    ]
-      .filter((s) => Boolean(s))
-      .join(" "),
-    codeChallengeMethod: "S256",
-    state: btoa(
-      JSON.stringify({
-        codeVerifier: pkce.code_verifier,
-      })
-    ),
+    loginUrl: loginUrlFor(pluginConfig.auth.redirectUri),
   });
 };
 const DEFAULT_LOGIN_BUTTON_LABEL = "login-with-zitadel";
